@@ -2,6 +2,7 @@ package _import
 
 import (
 	"archive/tar"
+	"context"
 	"io"
 	"log"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"github.com/cheggaaa/pb"
 	"github.com/hashicorp/go-version"
 	"github.com/klauspost/compress/gzip"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 	"gopkg.in/rethinkdb/rethinkdb-go.v6"
 )
 
@@ -21,8 +22,8 @@ var (
 	bar1 = pb.New(0).SetMaxWidth(100)
 )
 
-func RunFromCLI(ctx *cli.Context) error {
-	return Run(ctx.Context.Value("database").(*rethinkdb.Session), ctx.String("file"), ctx.String("import-path"), ctx.Uint64("shards"), ctx.Uint64("replicas"), ctx.Bool("disable-write-hooks"))
+func RunFromCLI(ctx context.Context, cmd *cli.Command) error {
+	return Run(ctx.Value("database").(*rethinkdb.Session), cmd.String("file"), cmd.String("import-path"), cmd.Uint64("shards"), cmd.Uint64("replicas"), cmd.Bool("disable-write-hooks"))
 }
 
 func Run(DB *rethinkdb.Session, filePath, importPath string, shards, replicas uint64, disableHooks bool) error {

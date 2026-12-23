@@ -3,6 +3,7 @@ package export
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -18,12 +19,12 @@ import (
 	"github.com/BOOMfinity/GoThink/pkg"
 	"github.com/cheggaaa/pb"
 	"github.com/klauspost/pgzip"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 	"gopkg.in/rethinkdb/rethinkdb-go.v6"
 )
 
-func RunFromCLI(ctx *cli.Context) error {
-	return Run(ctx.Context.Value("database").(*rethinkdb.Session), ctx.String("export-path"), ctx.String("output"))
+func RunFromCLI(ctx context.Context, cmd *cli.Command) error {
+	return Run(ctx.Value("database").(*rethinkdb.Session), cmd.String("export-path"), cmd.String("output"))
 }
 
 func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {

@@ -9,17 +9,16 @@ import (
 	"os"
 	"strings"
 
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 	"gopkg.in/rethinkdb/rethinkdb-go.v6"
 )
 
-func CLIMiddleware(ctx *cli.Context, run cli.ActionFunc) error {
-	sess, err := CreateConnection(ctx.String("host"), ctx.String("password"), ctx.String("password-file"), ctx.Uint("port"))
+func CLIMiddleware(ctx context.Context, cmd *cli.Command, run cli.ActionFunc) error {
+	sess, err := CreateConnection(cmd.String("host"), cmd.String("password"), cmd.String("password-file"), cmd.Uint("port"))
 	if err != nil {
 		return err
 	}
-	ctx.Context = context.WithValue(ctx.Context, "database", sess)
-	return run(ctx)
+	return run(context.WithValue(ctx, "database", sess), cmd)
 }
 
 func CreateConnection(host, password, passwordFile string, port uint) (*rethinkdb.Session, error) {

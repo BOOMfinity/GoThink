@@ -11,7 +11,7 @@ import (
 	"github.com/BOOMfinity/GoThink/pkg/database"
 	"github.com/BOOMfinity/GoThink/pkg/export"
 	_import "github.com/BOOMfinity/GoThink/pkg/import"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 			Usage:   "Path to the file containing the password for your database",
 		},
 	}
-	app := &cli.App{
+	app := &cli.Command{
 		Name:      "GoThink",
 		Usage:     "Fast and simple RethinkDB backup tool",
 		UsageText: "gothink <command> <options...> - run 'gothink <command> --help' for more details",
@@ -46,7 +46,7 @@ func main() {
 				Name:        "version",
 				Description: "Shows GoThink version",
 				Aliases:     []string{"v", "ver"},
-				Action: func(context *cli.Context) error {
+				Action: func(ctx context.Context, cmd *cli.Command) error {
 					fmt.Printf("GoThink: v%v. Supports backups from GoThink %v\n", GoThink.Version, GoThink.Supported.String())
 					return nil
 				},
@@ -69,8 +69,8 @@ func main() {
 						Value:   "backup.tar.gz",
 					},
 				}...),
-				Action: func(context *cli.Context) error {
-					return database.CLIMiddleware(context, export.RunFromCLI)
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					return database.CLIMiddleware(ctx, cmd, export.RunFromCLI)
 				},
 			},
 			{
@@ -107,8 +107,8 @@ func main() {
 						Value:   false,
 					},
 				}...),
-				Action: func(context *cli.Context) error {
-					return database.CLIMiddleware(context, _import.RunFromCLI)
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					return database.CLIMiddleware(ctx, cmd, _import.RunFromCLI)
 				},
 			},
 			{
@@ -142,24 +142,23 @@ func main() {
 						Usage:   "Database name to check",
 					},
 				}...),
-				Action: func(ctx *cli.Context) error {
-					return database.CLIMiddleware(ctx, func(ctx2 *cli.Context) error {
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					return database.CLIMiddleware(ctx, cmd, func(ctx context.Context, cmd *cli.Command) error {
 						println()
 						println("Connecting to the target server...")
 						println()
-						db, err := database.CreateConnection(ctx2.String("host-b"), ctx2.String("password-b"), ctx2.String("password-file-b"), ctx2.Uint("port-b"))
+						db, err := database.CreateConnection(cmd.String("host-b"), cmd.String("password-b"), cmd.String("password-file-b"), cmd.Uint("port-b"))
 						if err != nil {
 							return err
 						}
-						ctx2.Context = context.WithValue(ctx2.Context, "database-b", db)
-						return check.RunFromCLI(ctx2)
+						return check.RunFromCLI(context.WithValue(ctx, "database-b", db), cmd)
 					})
 				},
 			},
 		},
 	}
 
-	err := app.Run(os.Args)
+	err := app.Run(context.Background(), os.Args)
 	if err != nil {
 		log.Fatal(err)
 	}

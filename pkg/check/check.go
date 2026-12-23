@@ -2,18 +2,19 @@ package check
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/BOOMfinity/GoThink"
 	"github.com/segmentio/encoding/json"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 	"gopkg.in/rethinkdb/rethinkdb-go.v6"
 )
 
-func RunFromCLI(ctx *cli.Context) error {
-	return Run(ctx.Context.Value("database").(*rethinkdb.Session), ctx.Context.Value("database-b").(*rethinkdb.Session), ctx.String("database"))
+func RunFromCLI(ctx context.Context, cmd *cli.Command) error {
+	return Run(ctx.Value("database").(*rethinkdb.Session), ctx.Value("database-b").(*rethinkdb.Session), cmd.String("database"))
 }
 
 func Run(srcDB, targetDB *rethinkdb.Session, toCheck string) error {
