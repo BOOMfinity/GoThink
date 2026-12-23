@@ -9,6 +9,7 @@ require (
 	github.com/klauspost/pgzip v1.3.1
 	github.com/segmentio/encoding v0.5.4
 	github.com/urfave/cli/v2 v2.27.7
+	github.com/urfave/cli/v3 v3.16.2
 	gopkg.in/rethinkdb/rethinkdb-go.v6 v6.2.2
 )
 
