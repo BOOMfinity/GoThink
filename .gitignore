@@ -159,3 +159,4 @@ $RECYCLE.BIN/
 *.tar.gz
 *.tar.zst
 build/
+.openidea

@@ -151,7 +151,8 @@ const (
 
 // parseTarFilePath extracts TarFileInfo from path of file in tar archive
 func parseTarFilePath(path string) *TarFileInfo {
-	parts := strings.Split(path, "/")
+	// Backups made on Windows by GoThink 1.0.5 and older contain backslashes.
+	parts := strings.Split(strings.ReplaceAll(path, `\`, "/"), "/")
 	if len(parts) < 3 {
 		return nil
 	}

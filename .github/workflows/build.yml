@@ -6,6 +6,8 @@ jobs:
   releases-matrix:
     name: Release Go binaries
     runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 0
     strategy:
       matrix:
         goos: [linux, windows, darwin]
@@ -16,10 +18,8 @@ jobs:
           - goarch: arm64
             goos: windows
     steps:
-      - uses: actions/checkout@v2
-      - name: Disable CGO
-        run: export CGO_ENABLED=0
-      - uses: wangyoucao577/go-release-action@v1.25
+      - uses: actions/checkout@v7
+      - uses: wangyoucao577/go-release-action@v1.55
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           goos: ${{ matrix.goos }}

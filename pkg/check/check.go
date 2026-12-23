@@ -1,6 +1,7 @@
 package check
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"time"
@@ -29,7 +30,9 @@ func Run(srcDB, targetDB *rethinkdb.Session, toCheck string) error {
 		}
 	)
 	if checkAll {
-		rethinkdb.DBList().ReadAll(&dbs, srcDB)
+		if err := rethinkdb.DBList().ReadAll(&dbs, srcDB); err != nil {
+			return err
+		}
 		dbs = dbs.Filter(func(a string) bool {
 			return a != "rethinkdb"
 		})
@@ -47,9 +50,10 @@ func Run(srcDB, targetDB *rethinkdb.Session, toCheck string) error {
 		}
 		for _, table := range tables {
 			var info map[string]interface{}
-			rethinkdb.DB(db).Table(table).Info().ReadOne(&info, srcDB)
-			cursor, err := rethinkdb.DB(db).Table(table).Run(targetDB)
-			if err != nil {
+			if err := rethinkdb.DB(db).Table(table).Info().ReadOne(&info, srcDB); err != nil {
+				return err
+			}
+			if err := rethinkdb.DB(db).Table(table).Info().Exec(targetDB); err != nil {
 				if strings.Contains(err.Error(), "Table") {
 					summary.missingTables++
 				} else if strings.Contains(err.Error(), "Database") {
@@ -59,22 +63,32 @@ func Run(srcDB, targetDB *rethinkdb.Session, toCheck string) error {
 				}
 				continue
 			}
-			msgs := make(chan map[string]interface{})
-			var d map[string]interface{}
-			var d2 map[string]interface{}
-			cursor.Listen(msgs)
-			for msg := range msgs {
-				summary.totalDocuments++
-				data, _ := json.Marshal(msg)
-				json.Unmarshal(data, &d)
-				if err := rethinkdb.DB(db).Table(table).Get(d[info["primary_key"].(string)]).ReadOne(&d2, targetDB); err != nil {
-					summary.missingDocuments++
-					continue
+			cursor, err := rethinkdb.DB(db).Table(table).Run(srcDB)
+			if err != nil {
+				return err
+			}
+			for {
+				data, more := cursor.NextResponse()
+				if !more {
+					break
 				}
-				data2, _ := json.Marshal(d2)
-				if len(data) != len(data2) {
+				summary.totalDocuments++
+				var document map[string]json.RawMessage
+				if err := json.Unmarshal(data, &document); err != nil {
+					return err
+				}
+				data2, err := readDocument(targetDB, db, table, document[info["primary_key"].(string)])
+				switch {
+				case err != nil:
+					summary.errors++
+				case string(data2) == "null":
+					summary.missingDocuments++
+				case !bytes.Equal(data, data2):
 					summary.mismatchedDocuments++
 				}
+			}
+			if err := cursor.Err(); err != nil {
+				return err
 			}
 		}
 	}
@@ -86,10 +100,24 @@ func Run(srcDB, targetDB *rethinkdb.Session, toCheck string) error {
 	fmt.Printf("Missing tables: %v\n", summary.missingTables)
 	fmt.Printf("Missing databases: %v\n", summary.missingDatabases)
 	fmt.Printf("Missing documents: %v\n", summary.missingDocuments)
-	fmt.Printf("Documents, which size was not the same: %v\n", summary.mismatchedDocuments)
+	fmt.Printf("Documents that are not the same: %v\n", summary.mismatchedDocuments)
 	fmt.Printf("OK documents: %v (ALL: %v)\n", ok, summary.totalDocuments == ok)
 	println()
 	fmt.Printf("Time: %v", end.String())
 	println()
 	return nil
+}
+
+// readDocument returns the document as the server sent it, or null if there is none.
+func readDocument(conn *rethinkdb.Session, db, table string, key json.RawMessage) ([]byte, error) {
+	cursor, err := rethinkdb.DB(db).Table(table).Get(rethinkdb.JSON(string(key))).Run(conn)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close()
+	data, ok := cursor.NextResponse()
+	if !ok {
+		return nil, cursor.Err()
+	}
+	return data, nil
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,11 +27,6 @@ func RunFromCLI(ctx *cli.Context) error {
 }
 
 func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
-	defer func() {
-		if err := recover(); err != nil {
-			panic(err)
-		}
-	}()
 	data, err := ParseExportPath(DB, exportPath)
 	if err != nil {
 		return err
@@ -79,16 +75,30 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	println()
 	bar1.SetTotal(len(dbs))
 
+	tempDir, err := os.MkdirTemp(os.TempDir(), "gothink.export.*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.RemoveAll(tempDir); err != nil {
+			log.Printf("Temp dir has not been removed due to error: %v\nPlease do it yourself. (%v)", err.Error(), tempDir)
+		}
+	}()
+
 	var (
-		buff       = new(bytes.Buffer)
-		rows       = 0
-		barPool    = InitBars(bar1, bar2)
-		now        = time.Now()
-		tempDir, _ = os.MkdirTemp(os.TempDir(), "gothink.export.*")
-		l          = make([]byte, 4)
+		buff     = new(bytes.Buffer)
+		rows     = 0
+		barPool  = InitBars(bar1, bar2)
+		stopBars = func() {}
+		now      = time.Now()
+		l        = make([]byte, 4)
 	)
 	buff.Grow(31457280)
-	barPool.Start()
+	// Stop waits forever for a pool that has not started, which happens on Windows without a terminal.
+	if err := barPool.Start(); err == nil {
+		stopBars = func() { _ = barPool.Stop() }
+	}
+	defer func() { stopBars() }()
 	for _, db := range dbs {
 		bar1.Increment()
 		bar1.Prefix(fmt.Sprintf("Exporting '%v'", db))
@@ -107,7 +117,9 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 				return err
 			}
 			var tableInfo map[string]interface{}
-			rethinkdb.DB(db).Table(table).Info().ReadOne(&tableInfo, DB)
+			if err := rethinkdb.DB(db).Table(table).Info().ReadOne(&tableInfo, DB); err != nil {
+				return fmt.Errorf("table %v.%v: %w", db, table, err)
+			}
 			bar2.Prefix(fmt.Sprintf("Table '%v'", table))
 			bar2.Increment()
 			buff.Reset()
@@ -130,7 +142,7 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 				return nil
 			})
 			if err != nil {
-				return err
+				return fmt.Errorf("table %v.%v: %w", db, table, err)
 			}
 			if err := writeFile(tempDir, db, table, chunkID, buff); err != nil {
 				return err
@@ -141,8 +153,17 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 				allIndexes []pkg.TableIndex
 				whook      *rethinkdb.WriteHookInfo
 			)
-			rethinkdb.DB(db).Table(table).IndexStatus().ReadAll(&allIndexes, DB, rethinkdb.RunOpts{BinaryFormat: "raw"})
-			rethinkdb.DB(db).Table(table).GetWriteHook().ReadOne(&whook, DB)
+			if err := rethinkdb.DB(db).Table(table).IndexStatus().ReadAll(&allIndexes, DB, rethinkdb.RunOpts{BinaryFormat: "raw"}); err != nil {
+				return fmt.Errorf("indexes of table %v.%v: %w", db, table, err)
+			}
+			err = rethinkdb.DB(db).Table(table).GetWriteHook().ReadOne(&whook, DB)
+			switch err.(type) {
+			case nil, rethinkdb.RQLClientError, rethinkdb.RQLCompileError: // RethinkDB older than 2.4 does not know write hooks.
+			default:
+				if err != rethinkdb.ErrEmptyResult {
+					return fmt.Errorf("write hook of table %v.%v: %w", db, table, err)
+				}
+			}
 			info := pkg.TableInfo{
 				PrimaryKey:     tableInfo["primary_key"].(string),
 				Indexes:        allIndexes,
@@ -166,17 +187,40 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	// Zipping
 	bar1.Set(0)
 	bar2.Set(0)
-	os.MkdirAll(filepath.Dir(outputPath), 0700)
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0700); err != nil {
+		return err
+	}
 	file, err := os.OpenFile(outputPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	zWriter, _ := pgzip.NewWriterLevel(file, pgzip.BestCompression)
-	tWriter := tar.NewWriter(zWriter)
+	err = packDir(tempDir, file, bar1, bar2)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(outputPath) // An incomplete file looks like a good backup.
+		return fmt.Errorf("could not save the backup: %w", err)
+	}
+	bar1.Prefix("Finished!")
+	bar2.Prefix("Finished!")
+	stopBars()
+	end := time.Now()
+	println()
+	log.Printf("%v documents exported in %v", rows, end.Sub(now).String())
+	println()
+	return nil
+}
 
+func packDir(tempDir string, output io.Writer, bar1, bar2 *pb.ProgressBar) error {
+	zWriter, err := pgzip.NewWriterLevel(output, pgzip.BestCompression)
+	if err != nil {
+		return err
+	}
+	tWriter := tar.NewWriter(zWriter)
 	dirs, err := os.ReadDir(tempDir)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	bar1.SetTotal(len(dirs))
 	bar2.SetTotal(0)
@@ -185,42 +229,49 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	for _, dir := range dirs {
 		bar1.Prefix(fmt.Sprintf("Packing '%v'", dir.Name()))
 		bar1.Increment()
-		check(filepath.Join(tempDir, dir.Name()), tWriter, dir.Name())
+		if err := addToArchive(filepath.Join(tempDir, dir.Name()), tWriter, dir.Name()); err != nil {
+			return err
+		}
 	}
-
-	tWriter.Close()
-	zWriter.Close()
-	file.Close()
-	err = os.RemoveAll(tempDir)
-	if err != nil {
-		log.Printf("Temp dir has not been removed due to error: %v\nPlease do it yourself. (%v)", err.Error(), tempDir)
+	if err := tWriter.Close(); err != nil {
+		return err
 	}
-	bar1.Prefix("Finished!")
-	bar2.Prefix("Finished!")
-	barPool.Stop()
-	end := time.Now()
-	println()
-	log.Printf("%v documents exported in %v", rows, end.Sub(now).String())
-	println()
-	return nil
+	return zWriter.Close()
 }
 
-func check(path string, tW *tar.Writer, fixedPath string) {
-	file, _ := os.Open(path)
-	info, _ := file.Stat()
-
-	header, _ := tar.FileInfoHeader(info, info.Name())
-	header.Name = fixedPath
-	tW.WriteHeader(header)
-	if info.IsDir() {
-		files, _ := os.ReadDir(path)
-		for _, dirFile := range files {
-			check(filepath.Join(path, dirFile.Name()), tW, filepath.Join(fixedPath, dirFile.Name()))
-		}
-		return
+func addToArchive(filePath string, tW *tar.Writer, fixedPath string) error {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return err
 	}
-	io.Copy(tW, file)
-	file.Close()
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	header, err := tar.FileInfoHeader(info, info.Name())
+	if err != nil {
+		return err
+	}
+	header.Name = fixedPath
+	if err := tW.WriteHeader(header); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		files, err := os.ReadDir(filePath)
+		if err != nil {
+			return err
+		}
+		for _, dirFile := range files {
+			// Archives use slashes on every system.
+			if err := addToArchive(filepath.Join(filePath, dirFile.Name()), tW, path.Join(fixedPath, dirFile.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err = io.Copy(tW, file)
+	return err
 }
 
 func writeFile(temp, db, table string, chunk int, buff *bytes.Buffer) error {
@@ -228,27 +279,31 @@ func writeFile(temp, db, table string, chunk int, buff *bytes.Buffer) error {
 	return err
 }
 
-func ForEachTables(DB *rethinkdb.Session, db, table string, run func(data []byte) error) error {
-	cursor, _ := rethinkdb.DB(db).Table(table, rethinkdb.TableOpts{ReadMode: "outdated"}).Run(DB)
+func ForEachTables(DB rethinkdb.QueryExecutor, db, table string, run func(data []byte) error) error {
+	cursor, err := rethinkdb.DB(db).Table(table, rethinkdb.TableOpts{ReadMode: "outdated"}).Run(DB)
+	if err != nil {
+		return err
+	}
+	defer cursor.Close()
 	for {
 		data, ok := cursor.NextResponse()
 		if !ok {
-			break
+			// NextResponse ends the same way after the last document and after a lost connection.
+			return cursor.Err()
 		}
 		if err := run(data); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
-func ParseExportPath(db *rethinkdb.Session, path string) (ex pkg.ToExport, err error) {
-	if path == "" {
+func ParseExportPath(db *rethinkdb.Session, exportPath string) (ex pkg.ToExport, err error) {
+	if exportPath == "" {
 		log.Println("Export path not specified - exporting all data!")
 		ex.All = true
 		return
 	}
-	str := strings.Split(path, ".")
+	str := strings.Split(exportPath, ".")
 	if len(str) == 2 {
 		ex.Table = str[1]
 	}
@@ -257,7 +312,9 @@ func ParseExportPath(db *rethinkdb.Session, path string) (ex pkg.ToExport, err e
 		dbs    GoThink.PowerfulStringSlice
 		tables GoThink.PowerfulStringSlice
 	)
-	rethinkdb.DBList().ReadAll(&dbs, db)
+	if err = rethinkdb.DBList().ReadAll(&dbs, db); err != nil {
+		return
+	}
 	if !(func() bool {
 		for _, db := range dbs {
 			if db == ex.Database {
@@ -269,7 +326,9 @@ func ParseExportPath(db *rethinkdb.Session, path string) (ex pkg.ToExport, err e
 		err = errors.New("database not found")
 		return
 	}
-	rethinkdb.DB(ex.Database).TableList().ReadAll(&tables, db)
+	if err = rethinkdb.DB(ex.Database).TableList().ReadAll(&tables, db); err != nil {
+		return
+	}
 	if ex.Table != "" && !(func() bool {
 		for _, t := range tables {
 			if t == ex.Table {
