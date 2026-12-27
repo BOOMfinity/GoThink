@@ -22,7 +22,7 @@ We will be happy if you use our tool instead of the official python driver :)
 - RethinkDB 2.4. Exporting from RethinkDB 2.3 works too.
 - For the prebuilt binaries, which are built with Go 1.27: Windows 10 or Windows Server 2016, macOS 13, or Linux with kernel 3.2, or anything newer. A binary built from source runs on every system supported by the Go version that built it.
 - Free space in the temporary directory for all the exported data, uncompressed. Set `TMPDIR` (`TMP` on Windows) to use another directory.
-- Backups made by GoThink 1.0.4 or newer. GoThink 1.0.5 and older cannot import backups made by 1.1.0.
+- Backups made by GoThink 1.0.4 or newer, but not newer than the GoThink you run: 1.1.0 cannot import backups made by 1.1.1, and 1.0.5 and older cannot import backups made by 1.1.0 or newer.
 - Go 1.26 or newer, only to build from source.
 
 # Installation
