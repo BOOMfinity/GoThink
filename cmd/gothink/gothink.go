@@ -34,7 +34,7 @@ func main() {
 		&cli.StringFlag{
 			Name:    "password-file",
 			Aliases: []string{"pf"},
-			Usage:   "Path to the file containing the password for your database",
+			Usage:   "Path to the file containing the password for your database. A new line at the end is ignored",
 		},
 	}
 	app := &cli.Command{
@@ -114,7 +114,7 @@ func main() {
 			{
 				Name:        "check",
 				Usage:       "Compares two databases. Useful, if you want to check if backup was restored correctly",
-				Description: "Compares two databases. Useful, if you want to check if backup was restored correctly.\n\nIMPORTANT: This command may take a long time because it compares ALL documents and their size.",
+				Description: "Compares two databases. Useful, if you want to check if backup was restored correctly.\n\nIMPORTANT: This command may take a long time because it compares ALL documents byte by byte. It ends with an error (exit code 1) if anything is missing or different.",
 				Flags: append(globalFlags, []cli.Flag{
 					&cli.StringFlag{
 						Name:     "host-b",
@@ -134,7 +134,7 @@ func main() {
 					&cli.StringFlag{
 						Name:    "password-file-b",
 						Aliases: []string{"pf-b"},
-						Usage:   "Path to the file containing the password for your database",
+						Usage:   "Path to the file containing the password for the target database. A new line at the end is ignored",
 					},
 					&cli.StringFlag{
 						Name:    "database",
@@ -151,7 +151,7 @@ func main() {
 						if err != nil {
 							return err
 						}
-						return check.RunFromCLI(context.WithValue(ctx, "database-b", db), cmd)
+						return check.RunFromCLI(database.WithTarget(ctx, db), cmd)
 					})
 				},
 			},

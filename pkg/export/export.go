@@ -10,13 +10,16 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BOOMfinity/GoThink"
 	"github.com/BOOMfinity/GoThink/pkg"
+	"github.com/BOOMfinity/GoThink/pkg/database"
 	"github.com/cheggaaa/pb"
 	"github.com/klauspost/pgzip"
 	"github.com/urfave/cli/v3"
@@ -24,10 +27,22 @@ import (
 )
 
 func RunFromCLI(ctx context.Context, cmd *cli.Command) error {
-	return Run(ctx.Value("database").(*rethinkdb.Session), cmd.String("export-path"), cmd.String("output"))
+	// The progress bars only restore the terminal after the first Ctrl+C, so the export has to stop by itself.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // The next Ctrl+C ends GoThink at once.
+	}()
+	return RunContext(ctx, database.Source(ctx), cmd.String("export-path"), cmd.String("output"))
 }
 
 func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
+	return RunContext(context.Background(), DB, exportPath, outputPath)
+}
+
+// RunContext works like Run, but stops when ctx is cancelled. The previous backup stays untouched then.
+func RunContext(ctx context.Context, DB *rethinkdb.Session, exportPath, outputPath string) error {
 	data, err := ParseExportPath(DB, exportPath)
 	if err != nil {
 		return err
@@ -53,7 +68,7 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	)
 	if data.All {
 		if err := rethinkdb.DBList().ReadAll(&dbs, DB); err != nil {
-			panic(err)
+			return fmt.Errorf("list of databases: %w", err)
 		}
 		dbs = dbs.Filter(func(a string) bool {
 			return a != "rethinkdb"
@@ -65,7 +80,7 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 		for _, db := range dbs {
 			var tables []string
 			if err := rethinkdb.DB(db).TableList().ReadAll(&tables, DB); err != nil {
-				panic(err)
+				return fmt.Errorf("tables of database %v: %w", db, err)
 			}
 			tableMap[db] = tables
 		}
@@ -126,6 +141,9 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 			buff.Reset()
 			chunkID := 0
 			err = ForEachTables(DB, db, table, func(data []byte) error {
+				if ctx.Err() != nil {
+					return interrupted(ctx)
+				}
 				rows++
 				binary.BigEndian.PutUint32(l[0:4], uint32(len(data)))
 				buff.Write(l)
@@ -174,7 +192,7 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 			}
 			err = os.WriteFile(filepath.Join(tempDir, fmt.Sprintf("%v/%v/.info.json", db, table)), info.ToJSON(), 0600)
 			if err != nil {
-				panic(err)
+				return err
 			}
 		}
 	}
@@ -188,19 +206,10 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	// Zipping
 	bar1.Set(0)
 	bar2.Set(0)
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0700); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(outputPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
+	err = saveFile(outputPath, func(file io.Writer) error {
+		return packDir(ctx, tempDir, file, bar1, bar2)
+	})
 	if err != nil {
-		return err
-	}
-	err = packDir(tempDir, file, bar1, bar2)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(outputPath) // An incomplete file looks like a good backup.
 		return fmt.Errorf("could not save the backup: %w", err)
 	}
 	bar1.Prefix("Finished!")
@@ -213,7 +222,37 @@ func Run(DB *rethinkdb.Session, exportPath, outputPath string) error {
 	return nil
 }
 
-func packDir(tempDir string, output io.Writer, bar1, bar2 *pb.ProgressBar) error {
+// saveFile writes the file next to outputPath first and replaces outputPath only when everything has been written,
+// so a failed or interrupted export does not destroy the previous backup.
+func saveFile(outputPath string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(outputPath), "."+filepath.Base(outputPath)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	err = write(file)
+	if syncErr := file.Sync(); err == nil {
+		err = syncErr
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(file.Name(), outputPath)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return err
+}
+
+func interrupted(ctx context.Context) error {
+	return fmt.Errorf("export interrupted (%w), the previous backup has not been changed", context.Cause(ctx))
+}
+
+func packDir(ctx context.Context, tempDir string, output io.Writer, bar1, bar2 *pb.ProgressBar) error {
 	zWriter, err := pgzip.NewWriterLevel(output, pgzip.BestCompression)
 	if err != nil {
 		return err
@@ -230,7 +269,7 @@ func packDir(tempDir string, output io.Writer, bar1, bar2 *pb.ProgressBar) error
 	for _, dir := range dirs {
 		bar1.Prefix(fmt.Sprintf("Packing '%v'", dir.Name()))
 		bar1.Increment()
-		if err := addToArchive(filepath.Join(tempDir, dir.Name()), tWriter, dir.Name()); err != nil {
+		if err := addToArchive(ctx, filepath.Join(tempDir, dir.Name()), tWriter, dir.Name()); err != nil {
 			return err
 		}
 	}
@@ -240,12 +279,15 @@ func packDir(tempDir string, output io.Writer, bar1, bar2 *pb.ProgressBar) error
 	return zWriter.Close()
 }
 
-func addToArchive(filePath string, tW *tar.Writer, fixedPath string) error {
+func addToArchive(ctx context.Context, filePath string, tW *tar.Writer, fixedPath string) error {
+	if ctx.Err() != nil {
+		return interrupted(ctx)
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -265,7 +307,7 @@ func addToArchive(filePath string, tW *tar.Writer, fixedPath string) error {
 		}
 		for _, dirFile := range files {
 			// Archives use slashes on every system.
-			if err := addToArchive(filepath.Join(filePath, dirFile.Name()), tW, path.Join(fixedPath, dirFile.Name())); err != nil {
+			if err := addToArchive(ctx, filepath.Join(filePath, dirFile.Name()), tW, path.Join(fixedPath, dirFile.Name())); err != nil {
 				return err
 			}
 		}
@@ -285,7 +327,7 @@ func ForEachTables(DB rethinkdb.QueryExecutor, db, table string, run func(data [
 	if err != nil {
 		return err
 	}
-	defer cursor.Close()
+	defer func() { _ = cursor.Close() }()
 	for {
 		data, ok := cursor.NextResponse()
 		if !ok {

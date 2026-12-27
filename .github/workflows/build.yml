@@ -25,3 +25,5 @@ jobs:
           goos: ${{ matrix.goos }}
           goarch: ${{ matrix.goarch }}
           project_path: "./cmd/gothink"
+          # README.md lists the systems supported by this Go version.
+          goversion: "1.27.1"

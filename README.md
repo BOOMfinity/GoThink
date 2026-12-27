@@ -20,7 +20,7 @@ We will be happy if you use our tool instead of the official python driver :)
 # Requirements
 
 - RethinkDB 2.4. Exporting from RethinkDB 2.3 works too.
-- Windows 10 or Windows Server 2016, macOS 13, or Linux with kernel 3.2, or anything newer.
+- For the prebuilt binaries, which are built with Go 1.27: Windows 10 or Windows Server 2016, macOS 13, or Linux with kernel 3.2, or anything newer. A binary built from source runs on every system supported by the Go version that built it.
 - Free space in the temporary directory for all the exported data, uncompressed. Set `TMPDIR` (`TMP` on Windows) to use another directory.
 - Backups made by GoThink 1.0.4 or newer. GoThink 1.0.5 and older cannot import backups made by 1.1.0.
 - Go 1.26 or newer, only to build from source.
@@ -43,6 +43,10 @@ If it is not, add `export PATH=$PATH:$HOME/go/bin` to `$HOME/.bashrc` (for bash)
 
 Run `gothink help` for information about available commands. It's pretty straightforward.
 
+The password can also be read from a file with `--password-file`. A new line at the end of the file is ignored.
+
+`gothink check` ends with exit code 1 if anything is missing or different, so it can be used in scripts.
+
 # Benchmarks
 
 GoThink against its previous version and `rethinkdb-dump` and `rethinkdb-restore` from the official python driver, on 1,000,000 documents in two tables with secondary indexes:
@@ -53,7 +57,9 @@ GoThink against its previous version and `rethinkdb-dump` and `rethinkdb-restore
 | Import      |        43.2 s |        43.3 s |        69.0 s | **1.6x faster**      |
 | Backup size |       18.0 MB |       18.1 MB |       11.8 MB | 1.5x larger          |
 
-Times are the median of at least 3 runs with default settings. Every import went to a new, empty server and restored all the documents. Differences between the two GoThink versions are smaller than those between runs.
+Times are the median of at least 3 runs with default settings. Every import went to a new, empty server and restored all the documents. Differences between the two GoThink versions are smaller than those between runs. GoThink 1.1.0 was measured just before the switch to urfave/cli v3, which does not change export or import.
+
+Run `make benchmark` on Linux to repeat the measurement. It needs RethinkDB, Go, and the official python driver (`pip install rethinkdb`). See [scripts/benchmark.sh](scripts/benchmark.sh) for the settings.
 
     GoThink: v1.1.0 and v1.0.5, both built with the same Go
     Python driver: v2.4.10.post1, Python 3.13.5
@@ -63,6 +69,25 @@ Times are the median of at least 3 runs with default settings. Every import went
     RAM: 32GB DDR4 3200MHz (24GB for WSL)
     Drive: 2TB Kingston KC3000 NVME
     OS: Debian 13 on WSL 2, Linux 6.18.58.1
+
+### Older results
+
+GoThink 1.0.4 was measured on about 1.5 million documents on the two computers below. The screenshots with the results were hosted on Discord and are no longer available.
+
+    GoThink: v1.0.4
+    Golang: v1.18.3
+    CPU: 6(12) × AMD Ryzen 5 2600X @ ~4.1GHz
+    RAM: 16GB DDR4 3333MHz CL16
+    Drive: 1TB PNY CS3030 NVME
+    OS: Arch Linux x86_64, Linux 5.18.9-zen
+
+    GoThink: v1.0.4
+    Golang: v1.18.3
+    Operating System: Arch Linux
+    KDE Plasma Version: 5.25.2
+    Kernel Version: 5.18.9-arch1-1 (64-bit)
+    Processors: 4 × Intel® Core™ i3-3217U CPU @ 1.80GHz
+    Memory: 7.7 GiB
 
 # FAQ
 

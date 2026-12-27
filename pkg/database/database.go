@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"strings"
@@ -13,12 +12,35 @@ import (
 	"gopkg.in/rethinkdb/rethinkdb-go.v6"
 )
 
+// sessionKey is the type of the context keys of the sessions, so no other package can use the same key by accident.
+type sessionKey int
+
+const (
+	sourceKey sessionKey = iota
+	targetKey
+)
+
 func CLIMiddleware(ctx context.Context, cmd *cli.Command, run cli.ActionFunc) error {
 	sess, err := CreateConnection(cmd.String("host"), cmd.String("password"), cmd.String("password-file"), cmd.Uint("port"))
 	if err != nil {
 		return err
 	}
-	return run(context.WithValue(ctx, "database", sess), cmd)
+	return run(context.WithValue(ctx, sourceKey, sess), cmd)
+}
+
+// WithTarget adds the session of the second server, the one that check compares with.
+func WithTarget(ctx context.Context, sess *rethinkdb.Session) context.Context {
+	return context.WithValue(ctx, targetKey, sess)
+}
+
+// Source returns the session that CLIMiddleware opened.
+func Source(ctx context.Context) *rethinkdb.Session {
+	return ctx.Value(sourceKey).(*rethinkdb.Session)
+}
+
+// Target returns the session added with WithTarget.
+func Target(ctx context.Context) *rethinkdb.Session {
+	return ctx.Value(targetKey).(*rethinkdb.Session)
 }
 
 func CreateConnection(host, password, passwordFile string, port uint) (*rethinkdb.Session, error) {
@@ -30,18 +52,9 @@ func CreateConnection(host, password, passwordFile string, port uint) (*rethinkd
 		return nil, errors.New("client port cannot be empty")
 	}
 	if passwordFile != "" {
-		if PasswordFile, err := os.Open(passwordFile); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, errors.New("password file not found")
-			} else {
-				return nil, err
-			}
-		} else {
-			data, err := io.ReadAll(PasswordFile)
-			if err != nil {
-				return nil, err
-			}
-			password = string(data)
+		var err error
+		if password, err = readPasswordFile(passwordFile); err != nil {
+			return nil, err
 		}
 	}
 	println()
@@ -65,4 +78,16 @@ func CreateConnection(host, password, passwordFile string, port uint) (*rethinkd
 	}
 	log.Println("Successfully connected to RethinkDB")
 	return session, nil
+}
+
+// readPasswordFile reads the password without the new line that editors and echo add at the end of the file.
+func readPasswordFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("password file not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
 }

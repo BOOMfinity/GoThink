@@ -3,6 +3,7 @@ package _import
 import (
 	"archive/tar"
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/BOOMfinity/GoThink"
 	"github.com/BOOMfinity/GoThink/pkg"
+	"github.com/BOOMfinity/GoThink/pkg/database"
 	"github.com/cheggaaa/pb"
 	"github.com/hashicorp/go-version"
 	"github.com/klauspost/compress/gzip"
@@ -23,7 +25,7 @@ var (
 )
 
 func RunFromCLI(ctx context.Context, cmd *cli.Command) error {
-	return Run(ctx.Value("database").(*rethinkdb.Session), cmd.String("file"), cmd.String("import-path"), cmd.Uint64("shards"), cmd.Uint64("replicas"), cmd.Bool("disable-write-hooks"))
+	return Run(database.Source(ctx), cmd.String("file"), cmd.String("import-path"), cmd.Uint64("shards"), cmd.Uint64("replicas"), cmd.Bool("disable-write-hooks"))
 }
 
 func Run(DB *rethinkdb.Session, filePath, importPath string, shards, replicas uint64, disableHooks bool) error {
@@ -36,6 +38,7 @@ func Run(DB *rethinkdb.Session, filePath, importPath string, shards, replicas ui
 	bar1.ShowTimeLeft = false
 	bar1.Prefix("Waiting ")
 	bar1.Start()
+	defer bar1.Finish()
 
 	workers.Spawn(0)
 	if err := ImportFile(filePath, DB, workers, data, shards, replicas, disableHooks); err != nil {
@@ -55,10 +58,12 @@ func ImportFile(filePath string, conn *rethinkdb.Session, workers *workerPool, t
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	decoder, _ := gzip.NewReader(file)
+	defer func() { _ = file.Close() }()
+	decoder, err := gzip.NewReader(file)
+	if err != nil {
+		return fmt.Errorf("%v is not a GoThink backup: %w", filePath, err)
+	}
 	reader := tar.NewReader(decoder)
-	var ver *version.Version
 	var currentImport *databaseImport
 	for {
 		header, err := reader.Next()
@@ -68,17 +73,17 @@ func ImportFile(filePath string, conn *rethinkdb.Session, workers *workerPool, t
 
 		switch {
 		case err != nil:
-			panic(err)
+			return fmt.Errorf("the backup file is damaged: %w", err)
 		case header == nil:
 			continue
 		}
 		if header.Name == ".version" {
-			data, _ := io.ReadAll(reader)
-			ver, _ = version.NewVersion(string(data))
-			if !GoThink.Supported.Check(ver) {
-				bar1.Finish()
-				_ = file.Close()
-				log.Fatalf("This version of GoThink (%v) does NOT support backups from GoThink v%v. To continue, please download the older version that supports this backup.", GoThink.Version, ver.String())
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				return fmt.Errorf("the backup file is damaged: %w", err)
+			}
+			if err := checkBackupVersion(string(data)); err != nil {
+				return err
 			}
 			continue
 		}
@@ -88,11 +93,17 @@ func ImportFile(filePath string, conn *rethinkdb.Session, workers *workerPool, t
 		}
 
 		data := parseTarFilePath(header.Name)
+		if data == nil {
+			continue
+		}
 		if currentImport == nil || currentImport.name != data.database { // if current import struct cannot be used for this database
 			if toImport.Database != "" && toImport.Database != data.database { // if user specified one database to export
 				continue
 			}
-			currentImport = newDatabaseImport(data.database, conn, workers)
+			currentImport, err = newDatabaseImport(data.database, conn, workers)
+			if err != nil {
+				return fmt.Errorf("database %v: %w", data.database, err)
+			}
 			currentImport.hooksDisabled = disableHooks
 		}
 
@@ -103,8 +114,7 @@ func ImportFile(filePath string, conn *rethinkdb.Session, workers *workerPool, t
 			}
 			err := currentImport.importTableInfo(data.table, reader, shards, replicas)
 			if err != nil {
-				println("Failure during importing table info - backup file may be corrupted or versions mismatched.")
-				panic(err)
+				return fmt.Errorf("table %v.%v: %w", data.database, data.table, err)
 			}
 		case FileChunk:
 			if toImport.Table != "" && toImport.Table != data.table {
@@ -112,12 +122,26 @@ func ImportFile(filePath string, conn *rethinkdb.Session, workers *workerPool, t
 			}
 			err := currentImport.importTableChunk(data.table, reader)
 			if err != nil {
-				println("Failure during importing table chunk - backup file may be corrupted or versions mismatched.")
-				panic(err)
+				return fmt.Errorf("table %v.%v: %w", data.database, data.table, err)
 			}
 		}
 	}
 	return nil
+}
+
+// checkBackupVersion tells which GoThink can import the backup, if this one cannot.
+func checkBackupVersion(backup string) error {
+	ver, err := version.NewVersion(strings.TrimSpace(backup))
+	if err != nil {
+		return fmt.Errorf("the backup file is damaged: unknown GoThink version %q", backup)
+	}
+	if GoThink.Supported.Check(ver) {
+		return nil
+	}
+	if ver.GreaterThan(version.Must(version.NewVersion(GoThink.Version))) {
+		return fmt.Errorf("this version of GoThink (%v) does NOT support backups from GoThink v%v. To continue, please download GoThink v%v or newer", GoThink.Version, ver, ver)
+	}
+	return fmt.Errorf("this version of GoThink (%v) does NOT support backups from GoThink v%v. To continue, please download the older version that supports this backup", GoThink.Version, ver)
 }
 
 // ParseImportPath parses selection of importable data from -i flag
